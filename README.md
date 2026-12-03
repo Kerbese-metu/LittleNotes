@@ -65,6 +65,7 @@ The app asks for camera or microphone permission only when the corresponding fea
 Use the import button on the notes list:
 
 - **Import files** accepts `.txt`, `.md`, `.html`, `.htm`, `.json`, common image files, and common audio files such as `.mp3` and `.m4a`.
+- **Import a Little Notes ZIP backup** restores note text, categories, ordering, photos, and audio. Select the ZIP by itself. Notes with matching IDs are replaced from the backup; other notes on the phone are kept.
 - **Import a backup folder** lets you select an accessible folder. The app scans supported file types in nested folders while skipping folders named `cache`, `temp`, `tmp`, or `doodle_preload_cache`.
 
 Text and HTML files become individual notes. JSON imports accept a list of note objects, or an object containing a `notes` or `data` list; note text can be in `body`, `content`, or `text`. Audio and image files are added as media notes.
@@ -72,6 +73,12 @@ Text and HTML files become individual notes. JSON imports accept a list of note 
 Xiaomi / Mi Cloud's private backup format is not documented or decoded by this app. A cloud backup folder that contains only cache data or empty export folders is not enough to restore note text or photos. Export accessible notes as text/HTML/JSON and select those files; import voice recordings from their `.mp3` files. If Xiaomi produces another export format, add a sanitized sample file to the project issue or provide its extension and structure so an importer can be implemented for that format.
 
 Photos captured in Little Notes are stored in the app's private files. For old photos, use the gallery picker or import the extracted image files. The app does not read another app's private data or ask for Xiaomi account credentials.
+
+## Export a Little Notes backup
+
+On the notes list, tap the download icon and choose where to save the ZIP file. The archive contains a versioned `notes.json` manifest and a `media/` folder with copies of attached photos and audio. The manifest keeps note titles, categories, dates, block order, and attachment references. Export copies the media; it does not remove or modify notes on the phone.
+
+Keep the ZIP file intact as a backup. It is not encrypted, so protect it like the notes themselves. To restore it, tap **Import files** and select the ZIP by itself. Notes with matching IDs are replaced from the backup; other notes remain on the phone.
 
 ## Data and privacy
 
@@ -105,5 +112,4 @@ Notes and media are stored locally in the app's private storage. The app has no 
 
 - This is a local-only first version; it does not sync notes between devices.
 - Mi Cloud backups are not directly imported. Use files Xiaomi makes accessible through its own export/share tools.
-- Exporting Little Notes' database as a portable backup is not implemented yet.
 - Build and device testing require Android Studio, JDK 17, and Android SDK API 35.
