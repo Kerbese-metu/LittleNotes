@@ -55,6 +55,7 @@ import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
@@ -123,7 +124,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.text.DateFormat
+import java.text.SimpleDateFormat
 import java.util.Date
+import java.util.Locale
 import java.util.concurrent.Executors
 
 private val Ink = Color(0xFF292A24)
@@ -218,21 +221,67 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
         insertBlock(NoteBlock(type = type, fileName = file.name, mimeType = mimeType))
     }
 
+    val backupExport = rememberLauncherForActivityResult(
+        ActivityResultContracts.CreateDocument("application/zip")
+    ) { uri ->
+        if (uri != null) scope.launch {
+            try {
+                val count = withContext(Dispatchers.IO) {
+                    NotesFiles.exportBackup(context, uri, notes)
+                }
+                snackbar.showSnackbar("Backup saved with $count note(s).")
+            } catch (error: Exception) {
+                snackbar.showSnackbar("Backup export failed: ${error.message ?: "Could not write the backup."}")
+            }
+        }
+    }
     val fileImport = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         if (uris.isNotEmpty()) scope.launch {
             try {
-                val result = withContext(Dispatchers.IO) { NotesFiles.importUris(context, uris) }
-                if (result.notes.isNotEmpty()) {
-                    withContext(Dispatchers.IO) { database.addImportedNotes(result.notes) }
-                    notes = (notes + result.notes).distinctBy { it.id }.sortedByDescending { it.updatedAt }
+                val backupUris = uris.filter { NotesFiles.isBackupArchive(context, it) }
+                if (backupUris.isNotEmpty()) {
+                    if (uris.size != 1) {
+                        throw IllegalArgumentException("Select a backup ZIP by itself.")
+                    }
+                    val backup = withContext(Dispatchers.IO) {
+                        NotesFiles.importBackup(context, backupUris.single())
+                    }
+                    try {
+                        withContext(Dispatchers.IO) { database.addImportedNotes(backup.notes) }
+                    } catch (error: Exception) {
+                        try {
+                            withContext(Dispatchers.IO) {
+                                NotesFiles.discardImportedMedia(backup.createdMediaFiles)
+                            }
+                        } catch (cleanupError: Exception) {
+                            error.addSuppressed(cleanupError)
+                        }
+                        throw error
+                    }
+                    val restoredIds = backup.notes.map { it.id }.toSet()
+                    notes = (notes.filterNot { it.id in restoredIds } + backup.notes)
+                        .sortedByDescending { it.updatedAt }
+                    snackbar.showSnackbar(
+                        "Restored ${backup.notes.size} note(s); matching notes replaced, other notes kept."
+                    )
+                } else {
+                    val result = withContext(Dispatchers.IO) { NotesFiles.importUris(context, uris) }
+                    if (result.notes.isNotEmpty()) {
+                        withContext(Dispatchers.IO) { database.addImportedNotes(result.notes) }
+                        notes = (notes + result.notes).distinctBy { it.id }
+                            .sortedByDescending { it.updatedAt }
+                    }
+                    val message = buildString {
+                        append("Imported ${result.notes.size} item(s)")
+                        if (result.skipped > 0) append("; skipped ${result.skipped} unsupported file(s)")
+                    }
+                    snackbar.showSnackbar(message)
                 }
-                val message = buildString {
-                    append("Imported ${result.notes.size} item(s)")
-                    if (result.skipped > 0) append("; skipped ${result.skipped} unsupported file(s)")
-                }
-                snackbar.showSnackbar(message)
             } catch (error: Exception) {
-                snackbar.showSnackbar("Import failed: ${error.message ?: "Could not read the selected files."}")
+                val cleanupWarning = error.suppressed.firstOrNull()?.message?.let { " $it" }.orEmpty()
+                snackbar.showSnackbar(
+                    "Import failed: ${error.message ?: "Could not read the selected files."}$cleanupWarning"
+                )
             }
         }
     }
@@ -387,7 +436,22 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = "Import a backup folder")
                             }
                             IconButton(onClick = {
-                                fileImport.launch(arrayOf("text/*", "application/json", "audio/*", "image/*"))
+                                val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+                                backupExport.launch("little-notes-backup-$timestamp.zip")
+                            }) {
+                                Icon(Icons.Default.Download, contentDescription = "Export notes backup")
+                            }
+                            IconButton(onClick = {
+                                fileImport.launch(
+                                    arrayOf(
+                                        "text/*",
+                                        "application/json",
+                                        "application/zip",
+                                        "application/x-zip-compressed",
+                                        "audio/*",
+                                        "image/*"
+                                    )
+                                )
                             }) {
                                 Icon(Icons.Default.MoreVert, contentDescription = "Import files")
                             }
