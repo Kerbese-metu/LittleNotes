@@ -5,14 +5,18 @@ Little Notes is a small, native Android note-taking app focused on fast capture.
 ## What it does
 
 - Create, edit, search, and delete notes
-- Add free-form categories while creating notes, or change them later
+- Create reusable categories, choose them while editing, and bulk-assign them to selected notes
+- Select multiple notes from the list to change their category together
 - Filter the note list by category
 - Switch between light and true-black dark themes; the selection is remembered
 - Save changes automatically to a local SQLite database
+- Resume the last note being edited after reopening the app; Back saves and returns to the note list
+- Format selected text as bold or italic from the editor toolbar
 - Take a photo inside the app with a live CameraX preview
 - Pick photos from the gallery
-- Insert photos at the active text cursor position
-- Reorder or remove attached photos and recordings
+- Insert photos at the active text cursor position, or move an existing attachment to that cursor
+- Display photos without stretching or cropping them
+- Remove attached photos and recordings
 - Record and play back audio notes
 - Import text, Markdown, HTML, JSON, common image, and audio files
 - Import supported files from a user-selected folder, including nested export folders
@@ -37,11 +41,11 @@ GitHub Actions builds a debug APK on pushes to `main`, pull requests, or when st
 2. Select a successful run and download the `little-notes-debug-apk` artifact.
 3. Extract `app-debug.apk`, open it on the Android phone, and confirm Android's package-installer prompts.
 
-To make a versioned download available under the repository's **Releases** page, push a version tag such as `v1.0.0`. The workflow attaches the same debug-signed APK to that release. Android may ask you to allow installs from the app used to open the APK. This debug APK is for personal testing; a public Play Store release needs a separately signed release build. Never commit signing keys to this repository.
+To make a versioned download available under the repository's **Releases** page, push a version tag such as `v1.1`. The workflow attaches the same debug-signed APK to that release. Android may ask you to allow installs from the app used to open the APK. This debug APK is for personal testing; a public Play Store release needs a separately signed release build. Never commit signing keys to this repository.
 
 ```powershell
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.1
+git push origin v1.1
 ```
 
 ## Add photos and audio
@@ -52,9 +56,11 @@ In a note, tap **+**:
 - **Choose from gallery** adds a selected image at that position.
 - **Import a photo or audio file** opens Android's document picker.
 
-Tap the microphone in the editor toolbar to record audio; tap stop to insert the recording at the current text position. Audio recordings can be played from the note. Attachments have move-up, move-down, and remove controls.
+Tap the microphone in the editor toolbar to record audio; tap stop to insert the recording at the current text position. Audio recordings can be played from the note. Use **Move to cursor** to reposition an existing photo or recording, or the delete button to remove it.
 
-Enter a category in the **Category** field while creating or editing a note. Type a new category or use the category menu to reuse one; choose **Uncategorized** to clear it. Use the category chips above the note list to filter. Tap the moon/sun button in the list toolbar to switch themes; the app remembers the choice.
+Choose a category chip while creating or editing a note, or tap **+ New category** to add one for later. Choose **Uncategorized** to clear it. On the note list, use each note's checkbox to select multiple notes; tap the category action in the top bar to assign a category to all selected notes. Use the category chips above the list to filter. Tap the moon/sun button in the list toolbar to switch themes; the app remembers the choice.
+
+To place a photo or recording between lines, tap the text at the insertion point and choose **Move to cursor** on the attachment. Bold and italic apply to selected text from the toolbar above the keyboard. Use the Back button to save and return to the note list; when the app is reopened, it returns to the last note that was being edited.
 
 To bring a note from Xiaomi Notes, open that note's **Share** action and choose **Little Notes**. Shared text and supported media are copied into a new local note. If the share menu offers multiple formats, prefer text or HTML for readable note content; share photos and audio as media attachments.
 
@@ -76,7 +82,7 @@ Photos captured in Little Notes are stored in the app's private files. For old p
 
 ## Export a Little Notes backup
 
-On the notes list, tap the download icon and choose where to save the ZIP file. The archive contains a versioned `notes.json` manifest and a `media/` folder with copies of attached photos and audio. The manifest keeps note titles, categories, dates, block order, and attachment references. Export copies the media; it does not remove or modify notes on the phone.
+On the notes list, tap the download icon and choose where to save the ZIP file. The archive contains a versioned `notes.json` manifest and a `media/` folder with copies of attached photos and audio. The manifest keeps note titles, categories, dates, block order, formatting, and attachment references. Export copies the media; it does not remove or modify notes on the phone.
 
 Keep the ZIP file intact as a backup. It is not encrypted, so protect it like the notes themselves. To restore it, tap **Import files** and select the ZIP by itself. Notes with matching IDs are replaced from the backup; other notes remain on the phone.
 
@@ -110,6 +116,6 @@ Notes and media are stored locally in the app's private storage. The app has no 
 
 ## Current limitations
 
-- This is a local-only first version; it does not sync notes between devices.
+- Version 1.1 remains local-only; it does not sync notes between devices.
 - Mi Cloud backups are not directly imported. Use files Xiaomi makes accessible through its own export/share tools.
 - Build and device testing require Android Studio, JDK 17, and Android SDK API 35.

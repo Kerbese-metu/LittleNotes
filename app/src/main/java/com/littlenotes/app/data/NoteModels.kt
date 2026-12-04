@@ -14,7 +14,15 @@ data class NoteBlock(
     val text: String = "",
     val fileName: String? = null,
     val mimeType: String? = null,
-    val durationMillis: Long = 0L
+    val durationMillis: Long = 0L,
+    val styles: List<TextStyleRange> = emptyList()
+)
+
+data class TextStyleRange(
+    val start: Int,
+    val end: Int,
+    val bold: Boolean = false,
+    val italic: Boolean = false
 )
 
 data class NoteDocument(

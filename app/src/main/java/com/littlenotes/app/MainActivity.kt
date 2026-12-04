@@ -8,6 +8,7 @@ import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -19,15 +20,21 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -51,11 +58,11 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowDownward
-import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.FormatBold
+import androidx.compose.material.icons.filled.FormatItalic
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.LightMode
@@ -104,8 +111,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -118,6 +130,7 @@ import com.littlenotes.app.data.NoteBlock
 import com.littlenotes.app.data.NoteDocument
 import com.littlenotes.app.data.NotesDatabase
 import com.littlenotes.app.data.NotesFiles
+import com.littlenotes.app.data.TextStyleRange
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -131,6 +144,95 @@ import java.util.concurrent.Executors
 
 private val Ink = Color(0xFF292A24)
 private val Olive = Color(0xFF586B4D)
+private const val LastOpenNoteKey = "last_open_note_id"
+
+private fun NoteBlock.toAnnotatedString(): AnnotatedString = buildAnnotatedString {
+    append(text)
+    styles.forEach { style ->
+        val start = style.start.coerceIn(0, text.length)
+        val end = style.end.coerceIn(start, text.length)
+        if (start < end) {
+            addStyle(
+                SpanStyle(
+                    fontWeight = if (style.bold) FontWeight.Bold else null,
+                    fontStyle = if (style.italic) FontStyle.Italic else null
+                ),
+                start,
+                end
+            )
+        }
+    }
+}
+
+private fun stylesFrom(annotated: AnnotatedString): List<TextStyleRange> {
+    if (annotated.isEmpty()) return emptyList()
+    val bold = BooleanArray(annotated.length)
+    val italic = BooleanArray(annotated.length)
+    annotated.spanStyles.forEach { range ->
+        val start = range.start.coerceIn(0, annotated.length)
+        val end = range.end.coerceIn(start, annotated.length)
+        for (index in start until end) {
+            if (range.item.fontWeight == FontWeight.Bold) bold[index] = true
+            if (range.item.fontStyle == FontStyle.Italic) italic[index] = true
+        }
+    }
+    return compressStyles(bold, italic)
+}
+
+private fun compressStyles(bold: BooleanArray, italic: BooleanArray): List<TextStyleRange> {
+    val result = mutableListOf<TextStyleRange>()
+    var start = 0
+    while (start < bold.size) {
+        if (!bold[start] && !italic[start]) {
+            start++
+            continue
+        }
+        val isBold = bold[start]
+        val isItalic = italic[start]
+        var end = start + 1
+        while (end < bold.size && bold[end] == isBold && italic[end] == isItalic) end++
+        result += TextStyleRange(start, end, isBold, isItalic)
+        start = end
+    }
+    return result
+}
+
+private fun sliceStyles(styles: List<TextStyleRange>, start: Int, end: Int): List<TextStyleRange> =
+    styles.mapNotNull { style ->
+        val overlapStart = maxOf(style.start, start)
+        val overlapEnd = minOf(style.end, end)
+        if (overlapStart < overlapEnd) {
+            style.copy(start = overlapStart - start, end = overlapEnd - start)
+        } else {
+            null
+        }
+    }
+
+private fun toggleStyle(
+    block: NoteBlock,
+    selection: TextRange,
+    toggleBold: Boolean
+): List<TextStyleRange>? {
+    val start = selection.min.coerceIn(0, block.text.length)
+    val end = selection.max.coerceIn(0, block.text.length)
+    if (start == end) return null
+
+    val bold = BooleanArray(block.text.length)
+    val italic = BooleanArray(block.text.length)
+    block.styles.forEach { style ->
+        val rangeStart = style.start.coerceIn(0, block.text.length)
+        val rangeEnd = style.end.coerceIn(rangeStart, block.text.length)
+        for (index in rangeStart until rangeEnd) {
+            if (style.bold) bold[index] = true
+            if (style.italic) italic[index] = true
+        }
+    }
+    val enabled = (start until end).all { if (toggleBold) bold[it] else italic[it] }
+    for (index in start until end) {
+        if (toggleBold) bold[index] = !enabled else italic[index] = !enabled
+    }
+    return compressStyles(bold, italic)
+}
 
 class MainActivity : ComponentActivity() {
     private var sharedIntent by mutableStateOf<Intent?>(null)
@@ -162,26 +264,73 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
     val database = remember { NotesDatabase(context.applicationContext) }
     val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val preferences = remember {
+        context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
+    }
+    val noteListState = rememberLazyListState()
     var notes by remember { mutableStateOf(emptyList<NoteDocument>()) }
     var draft by remember { mutableStateOf<NoteDocument?>(null) }
     var search by remember { mutableStateOf("") }
     var selectedCategory by remember { mutableStateOf<String?>(null) }
+    var customCategories by remember {
+        mutableStateOf(preferences.getStringSet("categories", mutableSetOf<String>()).orEmpty().toSet())
+    }
+    var selectedNoteIds by remember { mutableStateOf(emptySet<String>()) }
     var darkTheme by remember {
-        mutableStateOf(
-            context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
-                .getBoolean("dark_theme", false)
-        )
+        mutableStateOf(preferences.getBoolean("dark_theme", false))
     }
     var cameraOpen by remember { mutableStateOf(false) }
     var mediaMenu by remember { mutableStateOf(false) }
-    var categoryMenu by remember(draft?.id) { mutableStateOf(false) }
-    var deletePrompt by remember { mutableStateOf(false) }
+    var showBulkCategoryDialog by remember { mutableStateOf(false) }
+    var showNewCategoryDialog by remember { mutableStateOf(false) }
+    var addingCategoryForBulk by remember { mutableStateOf(false) }
+    var categoryName by remember { mutableStateOf("") }
+    var noteToDelete by remember { mutableStateOf<NoteDocument?>(null) }
     var activeTextBlock by remember(draft?.id) {
         mutableStateOf(draft?.blocks?.firstOrNull { it.type == BlockType.TEXT }?.id)
     }
     var focusRequestBlock by remember(draft?.id) { mutableStateOf<String?>(null) }
     var cursorPosition by remember(draft?.id) { mutableIntStateOf(0) }
-    val categories = notes.map { it.category.trim() }.distinct().sorted()
+    var activeSelection by remember(draft?.id) { mutableStateOf(TextRange.Zero) }
+    val categories = (customCategories + notes.map { it.category.trim() }
+        .filter { it.isNotBlank() }).distinct().sorted()
+
+    fun persistCategory(category: String) {
+        val normalized = category.trim()
+        if (normalized.isBlank()) return
+        val updated = customCategories + normalized
+        customCategories = updated
+        preferences.edit().putStringSet("categories", updated.toMutableSet()).apply()
+    }
+
+    fun toggleNoteSelection(noteId: String) {
+        selectedNoteIds = if (noteId in selectedNoteIds) {
+            selectedNoteIds - noteId
+        } else {
+            selectedNoteIds + noteId
+        }
+    }
+
+    fun applyCategoryToSelection(category: String) {
+        val selectedIds = selectedNoteIds
+        if (selectedIds.isEmpty()) return
+        scope.launch {
+            try {
+                val updatedAt = System.currentTimeMillis()
+                withContext(Dispatchers.IO) {
+                    database.updateCategories(selectedIds, category, updatedAt)
+                }
+                notes = notes.map { note ->
+                    if (note.id in selectedIds) note.copy(category = category, updatedAt = updatedAt)
+                    else note
+                }.sortedByDescending { it.updatedAt }
+                selectedNoteIds = emptySet()
+                showBulkCategoryDialog = false
+            } catch (error: Exception) {
+                snackbar.showSnackbar("Could not change categories: ${error.message ?: "Database error."}")
+            }
+        }
+    }
 
     suspend fun saveDocument(document: NoteDocument) {
         if (document.title.isBlank() && document.blocks.all {
@@ -201,20 +350,98 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
         val updatedBlocks = if (index >= 0) {
             val textBlock = document.blocks[index]
             val split = cursorPosition.coerceIn(0, textBlock.text.length)
-            val before = textBlock.copy(text = textBlock.text.substring(0, split))
-            val after = NoteBlock(text = textBlock.text.substring(split))
+            val before = textBlock.copy(
+                text = textBlock.text.substring(0, split),
+                styles = sliceStyles(textBlock.styles, 0, split)
+            )
+            val after = NoteBlock(
+                text = textBlock.text.substring(split),
+                styles = sliceStyles(textBlock.styles, split, textBlock.text.length)
+            )
             activeTextBlock = after.id
             focusRequestBlock = after.id
             cursorPosition = 0
+            activeSelection = TextRange.Zero
             document.blocks.take(index) + before + block + after + document.blocks.drop(index + 1)
         } else {
             val after = NoteBlock()
             activeTextBlock = after.id
             focusRequestBlock = after.id
             cursorPosition = 0
+            activeSelection = TextRange.Zero
             document.blocks + block + after
         }
         draft = document.copy(blocks = updatedBlocks)
+    }
+
+    fun moveAttachmentToCursor(blockId: String) {
+        val document = draft ?: return
+        val moving = document.blocks.firstOrNull { it.id == blockId } ?: return
+        val remaining = document.blocks.filterNot { it.id == blockId }
+        val targetIndex = remaining.indexOfFirst {
+            it.id == activeTextBlock && it.type == BlockType.TEXT
+        }
+        if (targetIndex < 0) {
+            scope.launch { snackbar.showSnackbar("Tap where you want the photo, then choose Move to cursor.") }
+            return
+        }
+        val target = remaining[targetIndex]
+        val split = cursorPosition.coerceIn(0, target.text.length)
+        val before = target.copy(
+            text = target.text.substring(0, split),
+            styles = sliceStyles(target.styles, 0, split)
+        )
+        val after = NoteBlock(
+            text = target.text.substring(split),
+            styles = sliceStyles(target.styles, split, target.text.length)
+        )
+        val reordered = remaining.take(targetIndex) + before + moving + after +
+            remaining.drop(targetIndex + 1)
+        activeTextBlock = after.id
+        focusRequestBlock = after.id
+        cursorPosition = 0
+        activeSelection = TextRange.Zero
+        draft = document.copy(blocks = reordered)
+    }
+
+    fun toggleActiveTextStyle(toggleBold: Boolean) {
+        val document = draft ?: return
+        val blockId = activeTextBlock ?: return
+        val index = document.blocks.indexOfFirst { it.id == blockId && it.type == BlockType.TEXT }
+        if (index < 0) return
+        val block = document.blocks[index]
+        val styles = toggleStyle(block, activeSelection, toggleBold)
+        if (styles == null) {
+            scope.launch { snackbar.showSnackbar("Select text first to apply bold or italic.") }
+            return
+        }
+        draft = document.copy(blocks = document.blocks.mapIndexed { blockIndex, item ->
+            if (blockIndex == index) item.copy(styles = styles) else item
+        })
+    }
+
+    fun openNote(note: NoteDocument) {
+        preferences.edit().putString(LastOpenNoteKey, note.id).apply()
+        draft = note
+    }
+
+    fun closeEditor(document: NoteDocument) {
+        scope.launch {
+            try {
+                saveDocument(document)
+                preferences.edit().remove(LastOpenNoteKey).apply()
+                draft = null
+            } catch (error: Exception) {
+                snackbar.showSnackbar("Could not save note: ${error.message ?: "Database error."}")
+            }
+        }
+    }
+
+    BackHandler(enabled = draft != null) {
+        draft?.let(::closeEditor)
+    }
+    BackHandler(enabled = cameraOpen) {
+        cameraOpen = false
     }
 
     fun addMediaFile(file: File, type: BlockType, mimeType: String?) {
@@ -340,6 +567,13 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
         if (sharedIntent != null) return@LaunchedEffect
         try {
             notes = withContext(Dispatchers.IO) { database.loadNotes() }
+            val lastNoteId = preferences.getString(LastOpenNoteKey, null)
+            val lastNote = notes.firstOrNull { it.id == lastNoteId }
+            if (lastNote != null) {
+                draft = lastNote
+            } else if (lastNoteId != null) {
+                preferences.edit().remove(LastOpenNoteKey).apply()
+            }
         } catch (error: Exception) {
             snackbar.showSnackbar("Could not load notes: ${error.message ?: "Database error."}")
         }
@@ -376,10 +610,18 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
     }
 
     LaunchedEffect(darkTheme) {
-        context.getSharedPreferences("preferences", Context.MODE_PRIVATE)
-            .edit()
+        preferences.edit()
             .putBoolean("dark_theme", darkTheme)
             .apply()
+    }
+
+    LaunchedEffect(notes) {
+        val discovered = notes.map { it.category.trim() }.filter { it.isNotBlank() }.toSet()
+        val updated = customCategories + discovered
+        if (updated != customCategories) {
+            customCategories = updated
+            preferences.edit().putStringSet("categories", updated.toMutableSet()).apply()
+        }
     }
 
     val colors = if (darkTheme) {
@@ -420,51 +662,72 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                 containerColor = MaterialTheme.colorScheme.background,
                 topBar = {
                     TopAppBar(
-                        title = { Text("Little Notes", fontWeight = FontWeight.Bold) },
+                        title = {
+                            Text(
+                                if (selectedNoteIds.isEmpty()) "Little Notes"
+                                else "${selectedNoteIds.size} selected",
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
                         actions = {
-                            IconButton(onClick = { darkTheme = !darkTheme }) {
-                                Icon(
-                                    if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
-                                    contentDescription = if (darkTheme) {
-                                        "Switch to light theme"
-                                    } else {
-                                        "Switch to black theme"
-                                    }
-                                )
-                            }
-                            IconButton(onClick = { folderImport.launch(null) }) {
-                                Icon(Icons.Default.FolderOpen, contentDescription = "Import a backup folder")
-                            }
-                            IconButton(onClick = {
-                                val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
-                                backupExport.launch("little-notes-backup-$timestamp.zip")
-                            }) {
-                                Icon(Icons.Default.Download, contentDescription = "Export notes backup")
-                            }
-                            IconButton(onClick = {
-                                fileImport.launch(
-                                    arrayOf(
-                                        "text/*",
-                                        "application/json",
-                                        "application/zip",
-                                        "application/x-zip-compressed",
-                                        "audio/*",
-                                        "image/*"
+                            if (selectedNoteIds.isNotEmpty()) {
+                                TextButton(onClick = { showBulkCategoryDialog = true }) {
+                                    Text("Category")
+                                }
+                                TextButton(onClick = { selectedNoteIds = emptySet() }) {
+                                    Text("Cancel")
+                                }
+                            } else {
+                                IconButton(onClick = { darkTheme = !darkTheme }) {
+                                    Icon(
+                                        if (darkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
+                                        contentDescription = if (darkTheme) {
+                                            "Switch to light theme"
+                                        } else {
+                                            "Switch to black theme"
+                                        }
                                     )
-                                )
-                            }) {
-                                Icon(Icons.Default.MoreVert, contentDescription = "Import files")
+                                }
+                                IconButton(onClick = { folderImport.launch(null) }) {
+                                    Icon(Icons.Default.FolderOpen, contentDescription = "Import a backup folder")
+                                }
+                                IconButton(onClick = {
+                                    val timestamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.US).format(Date())
+                                    backupExport.launch("little-notes-backup-$timestamp.zip")
+                                }) {
+                                    Icon(Icons.Default.Download, contentDescription = "Export notes backup")
+                                }
+                                IconButton(onClick = {
+                                    fileImport.launch(
+                                        arrayOf(
+                                            "text/*",
+                                            "application/json",
+                                            "application/zip",
+                                            "application/x-zip-compressed",
+                                            "audio/*",
+                                            "image/*"
+                                        )
+                                    )
+                                }) {
+                                    Icon(Icons.Default.MoreVert, contentDescription = "Import files")
+                                }
                             }
                         }
                     )
                 },
                 floatingActionButton = {
-                    FloatingActionButton(
-                        onClick = { draft = NoteDocument() },
-                        containerColor = Olive,
-                        contentColor = Color.White
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "New note")
+                    if (selectedNoteIds.isEmpty()) {
+                        FloatingActionButton(
+                            onClick = {
+                                val note = NoteDocument()
+                                preferences.edit().putString(LastOpenNoteKey, note.id).apply()
+                                draft = note
+                            },
+                            containerColor = Olive,
+                            contentColor = Color.White
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "New note")
+                        }
                     }
                 },
                 snackbarHost = { SnackbarHost(snackbar) }
@@ -492,6 +755,11 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                             selected = selectedCategory == null,
                             onClick = { selectedCategory = null },
                             label = { Text("All") }
+                        )
+                        FilterChip(
+                            selected = selectedCategory == "",
+                            onClick = { selectedCategory = "" },
+                            label = { Text("Uncategorized") }
                         )
                         categories.forEach { category ->
                             FilterChip(
@@ -526,14 +794,24 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                             }
                         }
                     } else {
-                        Column(
-                            modifier = Modifier.verticalScroll(rememberScrollState()),
+                        LazyColumn(
+                            state = noteListState,
+                            modifier = Modifier.weight(1f),
+                            contentPadding = PaddingValues(top = 8.dp, bottom = 76.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            visible.forEach { note ->
-                                NoteCard(note = note, onClick = { draft = note })
+                            items(visible, key = { it.id }) { note ->
+                                NoteCard(
+                                    note = note,
+                                    selected = note.id in selectedNoteIds,
+                                    onClick = {
+                                        if (selectedNoteIds.isEmpty()) openNote(note)
+                                        else toggleNoteSelection(note.id)
+                                    },
+                                    onSelect = { toggleNoteSelection(note.id) },
+                                    onDelete = { noteToDelete = note }
+                                )
                             }
-                            Spacer(Modifier.height(76.dp))
                         }
                     }
                 }
@@ -546,20 +824,74 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                     TopAppBar(
                         title = { Text(if (current.title.isBlank()) "New note" else "Edit note", fontWeight = FontWeight.SemiBold) },
                         navigationIcon = {
-                            IconButton(onClick = {
-                                scope.launch {
-                                    try {
-                                        saveDocument(current)
-                                    } catch (error: Exception) {
-                                        snackbar.showSnackbar("Could not save note: ${error.message}")
-                                    }
-                                    draft = null
-                                }
-                            }) {
+                            IconButton(onClick = { closeEditor(current) }) {
                                 Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to notes")
                             }
                         },
                         actions = {
+                            IconButton(onClick = { noteToDelete = current }) {
+                                Icon(Icons.Default.Delete, contentDescription = "Delete note")
+                            }
+                        }
+                    )
+                },
+                bottomBar = {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shadowElevation = 4.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .imePadding()
+                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
+                            IconButton(onClick = { toggleActiveTextStyle(toggleBold = true) }) {
+                                Icon(Icons.Default.FormatBold, contentDescription = "Bold selected text")
+                            }
+                            IconButton(onClick = { toggleActiveTextStyle(toggleBold = false) }) {
+                                Icon(Icons.Default.FormatItalic, contentDescription = "Italic selected text")
+                            }
+                            Box {
+                                IconButton(onClick = { mediaMenu = true }) {
+                                    Icon(Icons.Default.Add, contentDescription = "Add photo")
+                                }
+                                DropdownMenu(
+                                    expanded = mediaMenu,
+                                    onDismissRequest = { mediaMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Take photo") },
+                                        leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null) },
+                                        onClick = {
+                                            mediaMenu = false
+                                            cameraPermission.launch(Manifest.permission.CAMERA)
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Choose from gallery") },
+                                        leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
+                                        onClick = {
+                                            mediaMenu = false
+                                            galleryPicker.launch(
+                                                androidx.activity.result.PickVisualMediaRequest(
+                                                    ActivityResultContracts.PickVisualMedia.ImageOnly
+                                                )
+                                            )
+                                        }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Import a photo or audio file") },
+                                        leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
+                                        onClick = {
+                                            mediaMenu = false
+                                            mediaImport.launch(arrayOf("image/*", "audio/*"))
+                                        }
+                                    )
+                                }
+                            }
                             AudioRecorder(
                                 compact = true,
                                 onRecorded = { file ->
@@ -568,44 +900,8 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                                 },
                                 onError = { message -> scope.launch { snackbar.showSnackbar(message) } }
                             )
-                            IconButton(onClick = { mediaMenu = true }) {
-                                Icon(Icons.Default.Add, contentDescription = "Add photo or audio")
-                            }
-                            DropdownMenu(expanded = mediaMenu, onDismissRequest = { mediaMenu = false }) {
-                                DropdownMenuItem(
-                                    text = { Text("Take photo") },
-                                    leadingIcon = { Icon(Icons.Default.PhotoCamera, contentDescription = null) },
-                                    onClick = {
-                                        mediaMenu = false
-                                        cameraPermission.launch(Manifest.permission.CAMERA)
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Choose from gallery") },
-                                    leadingIcon = { Icon(Icons.Default.Image, contentDescription = null) },
-                                    onClick = {
-                                        mediaMenu = false
-                                        galleryPicker.launch(
-                                            androidx.activity.result.PickVisualMediaRequest(
-                                                ActivityResultContracts.PickVisualMedia.ImageOnly
-                                            )
-                                        )
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Import a photo or audio file") },
-                                    leadingIcon = { Icon(Icons.Default.FolderOpen, contentDescription = null) },
-                                    onClick = {
-                                        mediaMenu = false
-                                        mediaImport.launch(arrayOf("image/*", "audio/*"))
-                                    }
-                                )
-                            }
-                            IconButton(onClick = { deletePrompt = true }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Delete note")
-                            }
                         }
-                    )
+                    }
                 },
                 snackbarHost = { SnackbarHost(snackbar) }
             ) { padding ->
@@ -616,44 +912,32 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                         .verticalScroll(rememberScrollState())
                         .padding(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    Box {
-                        OutlinedTextField(
-                            value = current.category,
-                            onValueChange = { draft = current.copy(category = it) },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("Category") },
-                            placeholder = { Text("Type a category or choose one") },
-                            trailingIcon = {
-                                if (categories.any { it.isNotBlank() }) {
-                                    IconButton(onClick = { categoryMenu = true }) {
-                                        Icon(Icons.Default.MoreVert, contentDescription = "Choose a category")
-                                    }
-                                }
-                            },
-                            singleLine = true,
-                            shape = RoundedCornerShape(12.dp)
+                    Text(
+                        "Category",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = current.category.isBlank(),
+                            onClick = { draft = current.copy(category = "") },
+                            label = { Text("Uncategorized") }
                         )
-                        DropdownMenu(
-                            expanded = categoryMenu,
-                            onDismissRequest = { categoryMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Uncategorized") },
-                                onClick = {
-                                    draft = current.copy(category = "")
-                                    categoryMenu = false
-                                }
+                        categories.forEach { category ->
+                            FilterChip(
+                                selected = current.category == category,
+                                onClick = { draft = current.copy(category = category) },
+                                label = { Text(category) }
                             )
-                            categories.filter { it.isNotBlank() }.forEach { category ->
-                                DropdownMenuItem(
-                                    text = { Text(category) },
-                                    onClick = {
-                                        draft = current.copy(category = category)
-                                        categoryMenu = false
-                                    }
-                                )
-                            }
                         }
+                        TextButton(onClick = {
+                            categoryName = ""
+                            addingCategoryForBulk = false
+                            showNewCategoryDialog = true
+                        }) { Text("+ New category") }
                     }
                     Spacer(Modifier.height(8.dp))
                     OutlinedTextField(
@@ -666,7 +950,7 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                         shape = RoundedCornerShape(12.dp)
                     )
                     Spacer(Modifier.height(8.dp))
-                    current.blocks.forEachIndexed { index, block ->
+                    current.blocks.forEach { block ->
                         when (block.type) {
                             BlockType.TEXT -> TextBlockEditor(
                                 block = block,
@@ -674,35 +958,37 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
                                     activeTextBlock = block.id
                                     focusRequestBlock = null
                                     cursorPosition = value.selection.start
+                                    activeSelection = value.selection
                                     draft = current.copy(blocks = current.blocks.map {
-                                        if (it.id == block.id) it.copy(text = value.text) else it
+                                        if (it.id == block.id) {
+                                            it.copy(
+                                                text = value.text,
+                                                styles = stylesFrom(value.annotatedString)
+                                            )
+                                        } else {
+                                            it
+                                        }
                                     })
                                 },
                                 onFocus = { value ->
                                     activeTextBlock = block.id
                                     focusRequestBlock = null
                                     cursorPosition = value.selection.start
+                                    activeSelection = value.selection
                                 },
                                 requestFocus = focusRequestBlock == block.id
                             )
                             BlockType.PHOTO, BlockType.AUDIO -> AttachmentBlock(
                                 context = context,
                                 block = block,
-                                canMoveUp = index > 0,
-                                canMoveDown = index < current.blocks.lastIndex,
-                                onMove = { delta ->
-                                    val target = index + delta
-                                    if (target in current.blocks.indices) {
-                                        val reordered = current.blocks.toMutableList()
-                                        val item = reordered.removeAt(index)
-                                        reordered.add(target, item)
-                                        draft = current.copy(blocks = reordered)
-                                    }
-                                },
+                                onMoveToCursor = { moveAttachmentToCursor(block.id) },
                                 onRemove = {
-                                    block.fileName?.let { File(File(context.filesDir, "media"), it).delete() }
                                     val remaining = current.blocks.filterNot { it.id == block.id }
                                         .ifEmpty { listOf(NoteBlock()) }
+                                    val fileName = block.fileName
+                                    if (fileName != null && remaining.none { it.fileName == fileName }) {
+                                        File(File(context.filesDir, "media"), fileName).delete()
+                                    }
                                     draft = current.copy(blocks = remaining)
                                 },
                                 onError = { message -> scope.launch { snackbar.showSnackbar(message) } }
@@ -726,34 +1012,137 @@ private fun LittleNotesApp(sharedIntent: Intent?, onShareHandled: () -> Unit) {
         )
     }
 
-    if (deletePrompt && draft != null) {
+    if (showBulkCategoryDialog) {
         AlertDialog(
-            onDismissRequest = { deletePrompt = false },
+            onDismissRequest = { showBulkCategoryDialog = false },
+            title = { Text("Change category for ${selectedNoteIds.size} notes") },
+            text = {
+                Column(
+                    modifier = Modifier.heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    FilterChip(
+                        selected = false,
+                        onClick = { applyCategoryToSelection("") },
+                        label = { Text("Uncategorized") }
+                    )
+                    categories.forEach { category ->
+                        FilterChip(
+                            selected = false,
+                            onClick = { applyCategoryToSelection(category) },
+                            label = { Text(category) }
+                        )
+                    }
+                    TextButton(onClick = {
+                        categoryName = ""
+                        addingCategoryForBulk = true
+                        showBulkCategoryDialog = false
+                        showNewCategoryDialog = true
+                    }) { Text("+ New category") }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showBulkCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showNewCategoryDialog) {
+        AlertDialog(
+            onDismissRequest = { showNewCategoryDialog = false },
+            title = { Text("New category") },
+            text = {
+                OutlinedTextField(
+                    value = categoryName,
+                    onValueChange = { categoryName = it },
+                    label = { Text("Category name") },
+                    singleLine = true
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val normalized = categoryName.trim()
+                    if (normalized.isBlank()) {
+                        scope.launch { snackbar.showSnackbar("Enter a category name.") }
+                    } else {
+                        persistCategory(normalized)
+                        if (addingCategoryForBulk) {
+                            applyCategoryToSelection(normalized)
+                        } else {
+                            draft?.let { draft = it.copy(category = normalized) }
+                        }
+                        categoryName = ""
+                        showNewCategoryDialog = false
+                    }
+                }) { Text("Create") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showNewCategoryDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    val deletingNote = noteToDelete
+    if (deletingNote != null) {
+        AlertDialog(
+            onDismissRequest = { noteToDelete = null },
             title = { Text("Delete this note?") },
             text = { Text("This also removes its attached photos and recordings.") },
             confirmButton = {
                 TextButton(onClick = {
-                    val removed = draft!!
+                    val removed = deletingNote
+                    val wasOpen = draft?.id == removed.id
+                    noteToDelete = null
+                    if (wasOpen) draft = null
                     scope.launch {
-                        withContext(Dispatchers.IO) {
-                            removed.blocks.mapNotNull { it.fileName }.forEach {
-                                File(File(context.filesDir, "media"), it).delete()
+                        try {
+                            withContext(Dispatchers.IO) { database.deleteNote(removed.id) }
+                            val remaining = notes.filterNot { it.id == removed.id }
+                            notes = remaining
+                            selectedNoteIds = selectedNoteIds - removed.id
+                            if (preferences.getString(LastOpenNoteKey, null) == removed.id) {
+                                preferences.edit().remove(LastOpenNoteKey).apply()
                             }
-                            database.deleteNote(removed.id)
+                            val stillUsed = remaining.flatMap { it.blocks }
+                                .mapNotNull { it.fileName }
+                                .toSet()
+                            val mediaDirectory = File(context.filesDir, "media").canonicalFile
+                            val mediaFiles = removed.blocks.mapNotNull { it.fileName }
+                                .filterNot { it in stillUsed }
+                                .distinct()
+                            val cleanupFailed = withContext(Dispatchers.IO) {
+                                mediaFiles.filter { name ->
+                                    val file = File(mediaDirectory, name).canonicalFile
+                                    file.parentFile != mediaDirectory ||
+                                        (file.exists() && !file.delete())
+                                }
+                            }
+                            if (cleanupFailed.isNotEmpty()) {
+                                snackbar.showSnackbar("Note deleted, but some attachments could not be removed.")
+                            } else {
+                                snackbar.showSnackbar("Note deleted.")
+                            }
+                        } catch (error: Exception) {
+                            if (wasOpen) draft = removed
+                            snackbar.showSnackbar("Could not delete note: ${error.message ?: "Database error."}")
                         }
-                        notes = notes.filterNot { it.id == removed.id }
-                        draft = null
-                        deletePrompt = false
                     }
                 }) { Text("Delete") }
             },
-            dismissButton = { TextButton(onClick = { deletePrompt = false }) { Text("Cancel") } }
+            dismissButton = { TextButton(onClick = { noteToDelete = null }) { Text("Cancel") } }
         )
     }
 }
 
 @Composable
-private fun NoteCard(note: NoteDocument, onClick: () -> Unit) {
+private fun NoteCard(
+    note: NoteDocument,
+    selected: Boolean,
+    onClick: () -> Unit,
+    onSelect: () -> Unit,
+    onDelete: () -> Unit
+) {
     Card(
         modifier = Modifier.fillMaxWidth().clickable(onClick = onClick),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -762,6 +1151,10 @@ private fun NoteCard(note: NoteDocument, onClick: () -> Unit) {
     ) {
         Column(Modifier.padding(16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                androidx.compose.material3.Checkbox(
+                    checked = selected,
+                    onCheckedChange = { onSelect() }
+                )
                 Text(
                     note.title.ifBlank { "Untitled" },
                     modifier = Modifier.weight(1f),
@@ -770,6 +1163,9 @@ private fun NoteCard(note: NoteDocument, onClick: () -> Unit) {
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "Delete note")
+                }
                 Surface(
                     shape = RoundedCornerShape(50),
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
@@ -809,13 +1205,20 @@ private fun TextBlockEditor(
 ) {
     val focusRequester = remember(block.id) { FocusRequester() }
     var value by remember(block.id) {
-        mutableStateOf(TextFieldValue(block.text, selection = TextRange(block.text.length)))
+        mutableStateOf(TextFieldValue(block.toAnnotatedString(), selection = TextRange(block.text.length)))
     }
     LaunchedEffect(requestFocus) {
         if (requestFocus) focusRequester.requestFocus()
     }
-    LaunchedEffect(block.text) {
-        if (value.text != block.text) value = TextFieldValue(block.text, selection = TextRange(block.text.length))
+    LaunchedEffect(block.text, block.styles) {
+        val annotated = block.toAnnotatedString()
+        if (value.annotatedString != annotated) {
+            val selection = TextRange(
+                value.selection.start.coerceIn(0, block.text.length),
+                value.selection.end.coerceIn(0, block.text.length)
+            )
+            value = value.copy(annotatedString = annotated, selection = selection)
+        }
     }
     BasicTextField(
         value = value,
@@ -847,13 +1250,12 @@ private fun TextBlockEditor(
 private fun AttachmentBlock(
     context: Context,
     block: NoteBlock,
-    canMoveUp: Boolean,
-    canMoveDown: Boolean,
-    onMove: (Int) -> Unit,
+    onMoveToCursor: () -> Unit,
     onRemove: () -> Unit,
     onError: (String) -> Unit
 ) {
     val file = block.fileName?.let { File(File(context.filesDir, "media"), it) }
+    var aspectRatio by remember(file?.absolutePath) { mutableStateOf(1f) }
     Card(
         modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
@@ -864,7 +1266,18 @@ private fun AttachmentBlock(
                 AsyncImage(
                     model = file,
                     contentDescription = "Photo attached to note",
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).clip(RoundedCornerShape(12.dp))
+                    contentScale = ContentScale.Fit,
+                    onSuccess = { result ->
+                        val size = result.painter.intrinsicSize
+                        if (size.width > 0f && size.height > 0f) {
+                            aspectRatio = size.width / size.height
+                        }
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(aspectRatio)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clip(RoundedCornerShape(12.dp))
                 )
             } else if (block.type == BlockType.AUDIO) {
                 AudioPlayer(file = file, onError = onError)
@@ -874,12 +1287,7 @@ private fun AttachmentBlock(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.End
             ) {
-                IconButton(enabled = canMoveUp, onClick = { onMove(-1) }) {
-                    Icon(Icons.Default.ArrowUpward, contentDescription = "Move attachment up")
-                }
-                IconButton(enabled = canMoveDown, onClick = { onMove(1) }) {
-                    Icon(Icons.Default.ArrowDownward, contentDescription = "Move attachment down")
-                }
+                TextButton(onClick = onMoveToCursor) { Text("Move to cursor") }
                 IconButton(onClick = onRemove) {
                     Icon(Icons.Default.Delete, contentDescription = "Remove attachment")
                 }

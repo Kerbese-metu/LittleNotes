@@ -56,6 +56,20 @@ object NotesFiles {
                         .put("text", block.text)
                         .put("mimeType", block.mimeType ?: JSONObject.NULL)
                         .put("durationMillis", block.durationMillis)
+                        .put(
+                            "styles",
+                            JSONArray().apply {
+                                block.styles.forEach { style ->
+                                    put(
+                                        JSONObject()
+                                            .put("start", style.start)
+                                            .put("end", style.end)
+                                            .put("bold", style.bold)
+                                            .put("italic", style.italic)
+                                    )
+                                }
+                            }
+                        )
 
                     if (block.type == BlockType.PHOTO || block.type == BlockType.AUDIO) {
                         val fileName = block.fileName
@@ -87,7 +101,7 @@ object NotesFiles {
 
             val manifest = JSONObject()
                 .put("format", "little-notes-backup")
-                .put("formatVersion", 1)
+                .put("formatVersion", 2)
                 .put("exportedAt", System.currentTimeMillis())
                 .put("notes", notesJson)
 
@@ -420,9 +434,8 @@ object NotesFiles {
 
     private fun parseBackupManifest(bytes: ByteArray): ParsedBackup {
         val manifest = JSONObject(String(bytes, Charsets.UTF_8))
-        if (manifest.optString("format") != "little-notes-backup" ||
-            manifest.optInt("formatVersion") != 1
-        ) {
+        val formatVersion = manifest.optInt("formatVersion")
+        if (manifest.optString("format") != "little-notes-backup" || formatVersion !in 1..2) {
             throw IOException("This backup format version is not supported.")
         }
 
@@ -465,14 +478,32 @@ object NotesFiles {
                     }
                     null
                 }
+                val text = blockJson.optString("text")
+                val stylesJson = blockJson.optJSONArray("styles") ?: JSONArray()
+                val styles = (0 until stylesJson.length()).map { styleIndex ->
+                    val styleJson = stylesJson.getJSONObject(styleIndex)
+                    val style = TextStyleRange(
+                        start = styleJson.getInt("start"),
+                        end = styleJson.getInt("end"),
+                        bold = styleJson.getBoolean("bold"),
+                        italic = styleJson.getBoolean("italic")
+                    )
+                    if (style.start < 0 || style.end > text.length || style.start >= style.end ||
+                        (!style.bold && !style.italic)
+                    ) {
+                        throw IOException("A backup contains an invalid text-formatting range.")
+                    }
+                    style
+                }
 
                 NoteBlock(
                     id = blockId,
                     type = type,
-                    text = blockJson.optString("text"),
+                    text = text,
                     fileName = mediaPath,
                     mimeType = if (blockJson.isNull("mimeType")) null else blockJson.getString("mimeType"),
-                    durationMillis = blockJson.getLong("durationMillis")
+                    durationMillis = blockJson.getLong("durationMillis"),
+                    styles = styles
                 )
             }
             NoteDocument(

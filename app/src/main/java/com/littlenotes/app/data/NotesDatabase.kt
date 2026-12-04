@@ -4,8 +4,10 @@ import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import org.json.JSONArray
+import org.json.JSONObject
 
-class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.db", null, 2) {
+class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         db.setForeignKeyConstraintsEnabled(true)
     }
@@ -32,6 +34,7 @@ class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.
                 file_name TEXT,
                 mime_type TEXT,
                 duration_ms INTEGER NOT NULL,
+                styles_json TEXT NOT NULL DEFAULT '[]',
                 FOREIGN KEY(note_id) REFERENCES notes(id) ON DELETE CASCADE
             )
             """.trimIndent()
@@ -42,6 +45,9 @@ class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             db.execSQL("ALTER TABLE notes ADD COLUMN category TEXT NOT NULL DEFAULT ''")
+        }
+        if (oldVersion < 3) {
+            db.execSQL("ALTER TABLE blocks ADD COLUMN styles_json TEXT NOT NULL DEFAULT '[]'")
         }
     }
 
@@ -67,7 +73,8 @@ class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.
                             text = rows.getString(rows.getColumnIndexOrThrow("text")),
                             fileName = rows.getString(rows.getColumnIndexOrThrow("file_name")),
                             mimeType = rows.getString(rows.getColumnIndexOrThrow("mime_type")),
-                            durationMillis = rows.getLong(rows.getColumnIndexOrThrow("duration_ms"))
+                            durationMillis = rows.getLong(rows.getColumnIndexOrThrow("duration_ms")),
+                            styles = parseStyles(rows.getString(rows.getColumnIndexOrThrow("styles_json")))
                         )
                     }
                 }
@@ -112,6 +119,24 @@ class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.
         writableDatabase.delete("notes", "id = ?", arrayOf(noteId))
     }
 
+    fun updateCategories(noteIds: Set<String>, category: String, updatedAt: Long) {
+        if (noteIds.isEmpty()) return
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("category", category)
+            put("updated_at", updatedAt)
+        }
+        db.beginTransaction()
+        try {
+            noteIds.forEach { noteId ->
+                db.update("notes", values, "id = ?", arrayOf(noteId))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun addImportedNotes(notes: List<NoteDocument>) {
         val db = writableDatabase
         db.beginTransaction()
@@ -149,5 +174,32 @@ class NotesDatabase(context: Context) : SQLiteOpenHelper(context, "little-notes.
             put("file_name", block.fileName)
             put("mime_type", block.mimeType)
             put("duration_ms", block.durationMillis)
+            put("styles_json", encodeStyles(block.styles))
         }
+
+    private fun encodeStyles(styles: List<TextStyleRange>): String =
+        JSONArray().apply {
+            styles.forEach { style ->
+                put(
+                    JSONObject()
+                        .put("start", style.start)
+                        .put("end", style.end)
+                        .put("bold", style.bold)
+                        .put("italic", style.italic)
+                )
+            }
+        }.toString()
+
+    private fun parseStyles(encoded: String): List<TextStyleRange> {
+        val styles = JSONArray(encoded)
+        return (0 until styles.length()).map { index ->
+            val style = styles.getJSONObject(index)
+            TextStyleRange(
+                start = style.getInt("start"),
+                end = style.getInt("end"),
+                bold = style.getBoolean("bold"),
+                italic = style.getBoolean("italic")
+            )
+        }
+    }
 }
